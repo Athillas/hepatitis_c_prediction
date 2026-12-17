@@ -11,37 +11,45 @@ library(isotree)
 library(rstatix)
 library(MLmetrics)
 library(kableExtra)
-library(h2o)
+# library(h2o)
 ```
 
 ## 1. Wczytywanie danych
+
 ```{r}
 data <- read.csv("HepatitisCdata.csv") |> select(-X) |> na.omit()
 ```
 
 ## 2. Podstawowa transformacja
+
 ### 2.1 Standaryzacja
+
 Standardyzujemy wszystkie zmienne numeryczne (cechy 4:14)
+
 ```{r}
 data <- data |>
   mutate(across(4:ncol(data), ~ as.vector(scale(.))))
 
 ```
+
 ### 2.2 Uproszczenie wartości zmiennych kategorycznych
+
 ```{r}
 data$Category <- sub("=.*", "", data$Category)
 ```
 
 ## 3. Analiza korelacji cech
+
 ```{r}
 chart.Correlation(data[,4:ncol(data)], histogram=T, pch="+")
-``` 
+```
 
 ```{r}
 sus_data <- data |> filter(Category == "0s")
 ```
 
-## 4. 
+## 4.
+
 ```{r}
 chart.Correlation(data[,c("ALB", "ALP", "CHE", "BIL", "CHOL", "GGT", "PROT")], histogram=T, pch="+")
 ```
@@ -50,53 +58,36 @@ chart.Correlation(data[,c("ALB", "ALP", "CHE", "BIL", "CHOL", "GGT", "PROT")], h
 cor.mat <- data[, 4:ncol(data)] |> cor_mat()
 cor.mat |> cor_plot()
 ```
+
 ## 5. Podział na zbiory treningowe i testowe.
+
 ### 5.1 Dla Autoencoder:
+
 Wybieramy część **tylko** zdrowych pacjentów.
 
-```{r}
-set.seed(42)
-
-data$Sex <- as.factor(data$Sex)
-zeros <- which(data$Category == "0")
-idx   <- sample(zeros, size = round(0.8 * length(zeros)))
-
-feature_cols <- setdiff(names(data), "Category")
-
-data_Train_AENC <- data[idx, feature_cols]
-data_Test_AENC  <- data[-idx, ]
-
-# labels aligned with the test set (1 = anomaly, 0 = healthy)
-is_outlier_AENC <- as.integer(data_Test_AENC$Category != "0")
-data_Test_AENC  <- data_Test_AENC[, feature_cols]
-
-stopifnot(nrow(data_Test_AENC) == length(is_outlier_AENC))
-
-table(is_outlier_AENC)
-summary(data_Train_AENC)
-summary(data_Test_AENC)
-```
-
 ### 5.2 Dla iForest:
+
 Wybieramy część **wszystkich** pacjentów.
 
 ```{r}
-# train test split, stratify
 set.seed(42)
-not_sus <- which(data$Category != "0s")
-idx   <- sample(not_sus, size = round(0.8 * length(not_sus)))
-#idx <- sample(nrow(data), size=round(0.8 * nrow(data)))
 
+feature_cols <- which(names(data) != "Category")
+# stratified split: random 80% of rows from EACH Category
+idx <- unlist(lapply(split(seq_len(nrow(data)), data$Category), function(i) {
+  i[sample.int(length(i), size = round(0.8 * length(i)))]
+}), use.names = FALSE)
 
-data_Train_iFor <- data[idx, feature_cols]
+data_Train_iFor     <- data[idx, feature_cols]
 data_Test_iFor_Cat  <- data[-idx, ]          # keep Category for labels
-data_Test_iFor  <- data_Test_iFor_Cat[, feature_cols]
-is_outlier_iFor <- as.integer(data_Test_iFor$Category != "0")
+data_Test_iFor      <- data_Test_iFor_Cat[, feature_cols]
+is_outlier_iFor     <- as.integer(data_Test_iFor_Cat$Category != "0")
 
-#stopifnot(nrow(data_Train_iFor) + nrow(data_Test_iFor) == n)
+stopifnot(nrow(data_Train_iFor) + nrow(data_Test_iFor) == nrow(data))
 ```
 
-## 6. Uczenie lasu losowego 
+## 6. Uczenie lasu losowego
+
 ```{r}
 set.seed(42)
 
@@ -117,6 +108,11 @@ scores_df <- data.frame(
 summary(scores_df)
 
 scores_df |> group_by(Category) |> summarize(mean_score = mean(Score), mean_avg_depth = mean(AvgDepth), n = n())
+data |> group_by(Category) |> summarize(n = n())
+```
+
+```{r}
+mean(scores_df[scores_df$Category != "0",]$AvgDepth)
 ```
 
 ```{r}
@@ -124,7 +120,8 @@ library(isotree); library(pROC); library(PRROC); library(dplyr)
 
 lab <- data$Category
 nz  <- which(lab != "0s")                 # trainable rows
-K <- 5; R <- 10
+K <- 5;
+R <- 10
 oof <- matrix(NA_real_, nrow(data), R)    # out-of-fold scores
 
 for (r in 1:R) {
@@ -133,7 +130,8 @@ for (r in 1:R) {
   folds <- caret::createFolds(lab[nz], k = K)
   s0s <- numeric(0)
   for (f in folds) {
-    tr  <- nz[-f]; te <- nz[f]
+    tr  <- nz[-f];
+    te <- nz[f]
     m   <- isolation.forest(data[tr, feature_cols], ntrees = 500, seed = r)
     oof[te, r] <- predict(m, data[te, feature_cols])
     # score 0s with this fold's model too, then average
@@ -147,14 +145,120 @@ score <- rowMeans(oof)                    # or evaluate per repeat and report th
 # Confirmed anomalies (1-3) vs normal (0)
 sel <- lab != "0s"
 y   <- as.integer(lab[sel] != "0")
-roc_obj <- roc(y, score[sel]); ci.auc(roc_obj)
-pr.curve(scores.class0 = score[sel][y == 1],
-         scores.class1 = score[sel][y == 0], curve = TRUE)
+roc_obj <- roc(y, score[sel]);
+ci.auc(roc_obj)
+plot(pr.curve(scores.class0 = score[sel][y == 1],
+         scores.class1 = score[sel][y == 0], curve = TRUE))
 ```
 
 ## 7. Uczenie autoencoder
+
+### 7.1. Inicjalizacja
+
 ```{r}
+library(h2o)
 h2o.no_progress()
 h2o.init(max_mem_size = "5g")
-
 ```
+
+```{r}
+library(caret)
+set.seed(42)
+
+train_index <- createDataPartition(
+  y = data$Category,
+  p = 0.7,
+  list = FALSE
+)
+
+train_AENC <- data[train_index, ]
+test_AENC  <- data[-train_index, ]
+```
+
+### 7.2. Konwertacja cech
+```{r}
+features <- as.h2o(train_AENC[, names(train_AENC) != "Category" & names(train_AENC) != "Sex"])
+```
+
+### 7.3. Uczenie
+```{r}
+ae1 <- h2o.deeplearning(
+  x = seq_along(features),
+  training_frame = features,
+  autoencoder = TRUE,
+  hidden = 2,
+  activation = 'Tanh',
+  sparse = TRUE
+)
+```
+
+### 7.4. Analiza wyników
+
+```{r}
+ae1_codings <- h2o.deepfeatures(ae1, features, layer = 1)
+ae1_codings
+```
+
+```{r}
+library(ggplot2)  # for data visualization
+
+
+ae_plot <- ae1_codings %>%
+  as.data.frame() %>%
+  select(DF1 = 'DF.L1.C1', DF2 = 'DF.L1.C2') %>%
+  mutate(response = factor(train_AENC$Category)) %>%
+  ggplot(aes(DF1, DF2, color = response)) +
+  geom_point(size = .5, alpha = .25) +
+  ggtitle('(B) Autoencoder projection')
+
+ae_plot
+```
+
+```{r}
+# Hyperparameter search grid
+hyper_grid <- list(hidden = list(
+  c(50),
+  c(100), 
+  c(300, 100, 300),
+  c(100, 50, 100),
+  c(250, 100, 50, 100, 250)
+))
+
+# Execute grid search
+ae_grid <- h2o.grid(
+  algorithm = 'deeplearning',
+  x = seq_along(features),
+  training_frame = features,
+  grid_id = 'autoencoder_grid',
+  autoencoder = TRUE,
+  activation = 'Tanh',
+  hyper_params = hyper_grid,
+  sparse = TRUE,
+  ignore_const_cols = FALSE,
+  seed = 123
+)
+
+# Print grid details
+h2o.getGrid('autoencoder_grid', sort_by = 'mse', decreasing = FALSE)
+```
+
+```{r}
+best_model_id <- ae_grid@model_ids[[1]]
+best_model <- h2o.getModel(best_model_id)
+```
+
+```{r}
+(reconstruction_errors <- h2o.anomaly(best_model, features))
+```
+
+```{r}
+reconstruction_errors <- as.data.frame(reconstruction_errors)
+ggplot(reconstruction_errors, aes(Reconstruction.MSE)) +
+  geom_histogram(bins = 500)
+```
+
+```{r}
+h2o.shutdown(prompt = FALSE)
+```
+
+## 8. Analiza klastrowa
