@@ -160,11 +160,12 @@ library(h2o)
 h2o.no_progress()
 h2o.init(max_mem_size = "5g")
 ```
-
 ```{r}
 library(caret)
-set.seed(42)
+library(ggplot2)
+library(dplyr)
 
+set.seed(42)
 train_index <- createDataPartition(
   y = data$Category,
   p = 0.7,
@@ -173,43 +174,39 @@ train_index <- createDataPartition(
 
 train_AENC <- data[train_index, ]
 test_AENC  <- data[-train_index, ]
+
+# Keep only Category == "0" for autoencoder training
+train_AENC_0 <- train_AENC[as.character(train_AENC$Category) == "0", ]
 ```
 
-### 7.2. Konwertacja cech
+## 7.2. Konwersja cech
+
 ```{r}
-features <- as.h2o(train_AENC[, names(train_AENC) != "Category" & names(train_AENC) != "Sex"])
+features_0 <- as.h2o(train_AENC_0[, names(train_AENC_0) != "Category" & names(train_AENC_0) != "Sex"])
 ```
 
-### 7.3. Uczenie
+7.3. Uczenie
 ```{r}
 ae1 <- h2o.deeplearning(
-  x = seq_along(features),
-  training_frame = features,
+  x = seq_along(features_0),
+  training_frame = features_0,
   autoencoder = TRUE,
   hidden = 2,
   activation = 'Tanh',
   sparse = TRUE
 )
 ```
-
-### 7.4. Analiza wyników
-
+7.4. Analiza wyników
 ```{r}
-ae1_codings <- h2o.deepfeatures(ae1, features, layer = 1)
+ae1_codings <- h2o.deepfeatures(ae1, features_0, layer = 1)
 ae1_codings
-```
-
-```{r}
-library(ggplot2)  # for data visualization
-
-
 ae_plot <- ae1_codings %>%
   as.data.frame() %>%
   select(DF1 = 'DF.L1.C1', DF2 = 'DF.L1.C2') %>%
-  mutate(response = factor(train_AENC$Category)) %>%
+  mutate(response = factor(train_AENC_0$Category)) %>%
   ggplot(aes(DF1, DF2, color = response)) +
   geom_point(size = .5, alpha = .25) +
-  ggtitle('(B) Autoencoder projection')
+  ggtitle('(B) Autoencoder projection (Category 0 only)')
 
 ae_plot
 ```
@@ -227,8 +224,8 @@ hyper_grid <- list(hidden = list(
 # Execute grid search
 ae_grid <- h2o.grid(
   algorithm = 'deeplearning',
-  x = seq_along(features),
-  training_frame = features,
+  x = seq_along(features_0),
+  training_frame = features_0,
   grid_id = 'autoencoder_grid',
   autoencoder = TRUE,
   activation = 'Tanh',
@@ -248,17 +245,53 @@ best_model <- h2o.getModel(best_model_id)
 ```
 
 ```{r}
-(reconstruction_errors <- h2o.anomaly(best_model, features))
+library(dplyr)
+library(ggplot2)
+
+# Test rows from Categories 0, 1, 2, 3
+test_AENC_sub <- test_AENC[as.character(test_AENC$Category) %in% c("0", "0s", "1", "2", "3"), ]
+
+# Use exactly the columns the model was trained on
+features_test <- as.h2o(test_AENC_sub[, colnames(features_0)])
+
+test_errors <- as.data.frame(h2o.anomaly(best_model, features_test))
+test_errors$Category <- as.character(test_AENC_sub$Category)
+```
+
+Sumujemy błędy według Category
+
+```{r}
+test_errors %>%
+  group_by(Category) %>%
+  summarise(
+    n = n(),
+    mean_MSE = mean(Reconstruction.MSE),
+    median_MSE = median(Reconstruction.MSE),
+    q95_MSE = quantile(Reconstruction.MSE, 0.95)
+  )
+```
+
+
+Robimy wykres
+```{r}
+ggplot(test_errors, aes(x = Category, y = Reconstruction.MSE, fill = Category)) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  scale_y_log10() +
+  labs(title = "Reconstruction error by Category (model trained on Category 0 only)",
+       y = "Reconstruction MSE (log scale)") +
+  theme(legend.position = "none")
 ```
 
 ```{r}
-reconstruction_errors <- as.data.frame(reconstruction_errors)
-ggplot(reconstruction_errors, aes(Reconstruction.MSE)) +
-  geom_histogram(bins = 500)
+train_errors_0 <- as.data.frame(h2o.anomaly(best_model, features_0))
+threshold <- quantile(train_errors_0$Reconstruction.MSE, 0.95)
+
+test_errors %>%
+  mutate(flagged = Reconstruction.MSE > threshold) %>%
+  group_by(Category) %>%
+  summarise(flag_rate = mean(flagged))
 ```
 
 ```{r}
 h2o.shutdown(prompt = FALSE)
 ```
-
-## 8. Analiza klastrowa
