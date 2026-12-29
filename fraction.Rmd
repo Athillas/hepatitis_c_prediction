@@ -1,0 +1,557 @@
+---
+title:
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+```{r}
+library(tidyverse)
+library(corrplot)
+library(rpart)
+
+dane <- read_csv("HepatitisCdata.csv", show_col_types = FALSE) %>%
+  select(-1)   # pierwsza kolumna to tylko numer wiersza
+
+parametry <- c("ALB", "ALP", "ALT", "AST", "BIL", "CHE",
+               "CHOL", "CREA", "GGT", "PROT")
+
+# zapis wartości p: trzy miejsca po przecinku albo "<0.001"
+format_p <- function(p) ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+```
+
+# Opis zbioru HepatitisCdata
+
+Wirusowe zapalenie wątroby typu C (WZW C, ang. hepatitis C virus, HCV) to choroba zakaźna wątroby wywoływana przez wirus HCV (przenoszony głównie drogą krwiopochodną), która często przebiega bezobjawowo, ale nieleczona może prowadzić do marskości lub raka wątroby.
+
+Zbiór danych zawiera wyniki badań laboratoryjnych dawców krwi oraz pacjentów chorych na wirusowe zapalenie wątroby typu C, a także dane demograficzne, takie jak wiek.
+
+Dane pochodzą z badań Wyższej Szkoły Medycznej Hanoweru, a szczególne pomiary cech krwi wykonano na analizatorze Roche Modular P800 (Hoffmann i in., J Lab Precis Med, 2018). W laboratoriach krajów Unii Europejskiej standardem są jednostki układu SI.
+
+### Opis zmiennych w zbiorze danych
+
+```{r}
+opis_zmiennych <- data.frame(
+  Zmienna = c(
+    "Category", "Age", "Sex",
+    "ALB", "ALP", "ALT", "AST", "BIL",
+    "CHE", "CHOL", "CREA", "GGT", "PROT"
+  ),
+  Typ = c(
+    "Jakościowa", "Ilościowa", "Jakościowa",
+    rep("Ilościowa", 10)
+  ),
+  Opis = c(
+    "Kategoria kliniczna pacjenta",
+    "Wiek pacjenta w latach",
+    "Płeć pacjenta",
+    "Stężenie albuminy",
+    "Aktywność fosfatazy alkalicznej",
+    "Aktywność aminotransferazy alaninowej",
+    "Aktywność aminotransferazy asparaginianowej",
+    "Stężenie bilirubiny",
+    "Aktywność cholinesterazy",
+    "Stężenie cholesterolu",
+    "Stężenie kreatyniny",
+    "Aktywność gamma-glutamylotransferazy",
+    "Stężenie białka całkowitego"
+  ),
+  Jednostka = c('-',
+                'lata',
+                '-',
+                'g/L — gramy na litr',
+                'U/L — jednostki aktywności enzymów na litr',
+                'U/L — jednostki aktywności enzymów na litr',
+                'U/L — jednostki aktywności enzymów na litr',
+                'μmol/L — mikromole na litr',
+                'kU/L — kilojednostek na litr',
+                'mmol/L — milimole na litr',
+                'μmol/L — mikromole na litr',
+                'U/L — jednostki aktywności enzymów na litr',
+                'g/L — gramy na litr'
+  )
+)
+
+knitr::kable(
+  opis_zmiennych
+)
+```
+
+
+Zmienna `Category` określa stan kliniczny badanej osoby.
+
+- **0 = Blood Donor:** dawca krwi, u którego nie stwierdzono zakażenia wirusem HCV.
+- **0s = Suspect Blood Donor:** dawca krwi podejrzany o zakażenie wirusem HCV.
+- **1 = Hepatitis:** pacjent z zapaleniem wątroby.
+- **2 = Fibrosis:** pacjent z włóknieniem wątroby.
+- **3 = Cirrhosis:** pacjent z marskością wątroby.
+
+Kategorie te umożliwiają podział badanych osób ze względu na stan kliniczny
+oraz porównanie wyników badań laboratoryjnych pomiędzy poszczególnymi grupami.
+
+
+Zmienna `ALB` określa określa **stężenie albuminy w surowicy krwi**. Albumina jest głównym białkiem osocza, produkowanym przez wątrobę. Jej stężenie może dostarczać informacji o funkcjonowaniu wątroby oraz stanie odżywienia organizmu. Obniżony poziom albuminy może występować między innymi w przebiegu przewlekłych chorób wątroby.
+
+Zmienna `ALP` określa **aktywność fosfatazy alkalicznej we krwi**, czyli enzymu występującego między innymi w wątrobie, drogach żółciowych i kościach.
+
+Zmienna `ALT` określa **aktywność aminotransferazy alaninowej we krwi**. Jest to enzym występujący głównie w komórkach wątroby, który uczestniczy w przemianach aminokwasów.
+
+Zmienna `AST` określa **aktywność aminotransferazy asparaginianowej we krwi**. Jest to enzym występujący w wielu tkankach organizmu, między innymi w wątrobie, mięśniach szkieletowych i sercu.
+
+Zmienna `BIL` określa **stężenie bilirubiny we krwi**. Bilirubina jest barwnikiem żółciowym powstającym głównie podczas rozpadu hemoglobiny ze zużytych krwinek czerwonych.
+
+Zmienna `CHE` określa **aktywność cholinesterazy we krwi**, a dokładniej **pseudocholinesterazy**, czyli enzymu produkowanego głównie w wątrobie.
+
+Zmienna `CHOL` określa **stężenie cholesterolu całkowitego we krwi**. Cholesterol jest związkiem lipidowym niezbędnym do prawidłowego funkcjonowania organizmu.
+
+Zmienna `CREA` określa **stężenie kreatyniny we krwi**. Kreatynina jest produktem przemian metabolicznych zachodzących głównie w mięśniach. Jest usuwana z organizmu przez nerki, dlatego jej stężenie we krwi jest wykorzystywane do oceny funkcjonowania nerek.
+
+Zmienna `GGT` określa **aktywność gamma-glutamylotransferazy we krwi**. Jest to enzym występujący głównie w wątrobie i drogach żółciowych, który uczestniczy między innymi w przemianach aminokwasów.
+
+Zmienna `PROT` określa **stężenie białka całkowitego w surowicy krwi**. Obejmuje ono przede wszystkim albuminy oraz globuliny, które pełnią istotne funkcje w organizmie, między innymi transportują różne substancje i uczestniczą w odpowiedzi immunologicznej.
+
+***UWAGA!!!*** Jednostki poszczególnych cech nie pochodzą ze źródła i są wywnioskowane przez autora. Ponieważ cechy zbioru w źródle są podane bez jednostek pomiarowych, jednostki zostały wywnioskowane na podstawie charakterystycznych poziomów poszczególnych wskaźników przy użyciu Sztucznej Inteligencji.
+
+# Przygotowanie danych
+
+### Przekształcenia
+
+```{r echo=TRUE}
+dane$Category <- sub(".*=", "", dane$Category)
+dane$Sex <- sub("m", 0, dane$Sex)
+dane$Sex <- sub("f", 1, dane$Sex)
+dane$Sex <- as.numeric(dane$Sex)
+```
+
+W celu przygotowania danych do dalszej analizy statystycznej przeprowadzono przekształcenia zmiennych `Category` oraz `Sex`. W zmiennej `Category` usunięto znaki przed opisami tekstowymi kategorii klinicznych. Następnie zmienną `Sex` zakodowano numerycznie, przypisując wartość 0 mężczyznom, a wartość 1 kobietom. Otrzymaną zmienną przekształcono na typ liczbowy za pomocą funkcji `as.numeric()`. Wykonane operacje umożliwiły ujednolicenie formatu danych i przygotowanie ich do dalszych analiz statystycznych.
+
+### Braki danych
+
+```{r}
+braki <- dane %>%
+  group_by(Category) %>%
+  summarise(
+    Wszystkie = n(),
+    Z_brakami = sum(rowSums(is.na(pick(everything()))) > 0),
+    Procent_brakow = round(Z_brakami / Wszystkie * 100, 2)
+  )
+
+braki <- as.data.frame(braki)
+
+knitr::kable(
+  braki,
+  caption = "Braki danych w poszczególnych kategoriach klinicznych",
+  col.names = c("Kategoria", "Wszystkie rekordy",
+                "Rekordy z brakami",
+                "Braki (%)")
+)
+```
+Po potencjalnym usunięciu tracimy 26 wierszy, ale nie równomiernie: wśród dawców 1.31%,
+a wśród pacjentów z włóknieniem aż ~43%. Warto uwzględnić tę nierównomierność w dalszej analizie, ponieważ usunięcie niekompletnych obserwacji może prowadzić do zmiany proporcji poszczególnych kategorii klinicznych, a tym samym ograniczyć reprezentatywność próby i wpłynąć na wiarygodność porównań statystycznych między grupami.
+
+
+***KOMENTARZ (PRZYSZLA POPRAWKA) MOZNA ZASTOSOWAC IMPUTACJE TO NIE USUWANIA REKORDOW Z BRAKAMI ALE TRZEBA SIE NAD TYM ZASTANOWIC NA CHWILE OBECNA USUWAMY BRAKI***
+
+
+```{r}
+dane_pelne <- dane   # kopia przed usunięciem braków (do wskaźnika de Ritisa)
+dane <- na.omit(dane)
+dane$Category <- factor(dane$Category,
+                        levels = c("Blood Donor", "suspect Blood Donor",
+                                   "Hepatitis", "Fibrosis", "Cirrhosis"))
+```
+
+
+# Wstępna analiza statystyczna
+
+### Struktura próby
+
+```{r}
+struktura <- dane %>%
+  group_by(Category) %>%
+  summarise(
+    Liczebnosc   = n(),
+    Procent      = round(n() / nrow(dane) * 100, 1),
+    Mediana_wieku = median(Age),
+    Kobiety_proc = round(mean(Sex) * 100, 1)
+  )
+
+knitr::kable(
+  struktura,
+  caption = "Struktura próby po usunięciu braków danych",
+  col.names = c("Kategoria", "Liczebność", "Udział (%)",
+                "Mediana wieku", "Kobiety (%)")
+)
+```
+
+Po usunięciu braków w zbiorze pozostało `r nrow(dane)` obserwacji. Próba jest silnie
+niezrównoważona: dawcy krwi stanowią ok. 89% badanych, a każda z grup chorych tylko
+2–4%. W każdej kategorii przeważają mężczyźni. Pacjenci z marskością są wyraźnie
+starsi (mediana 56 lat) niż pacjenci z zapaleniem wątroby (mediana 39,5 roku).
+
+```{r fig.height = 4}
+ggplot(dane, aes(x = Category, fill = factor(Sex, labels = c("Mężczyzna", "Kobieta")))) +
+  geom_bar(position = "dodge") +
+  labs(fill = "Płeć", x = "Kategoria kliniczna", y = "Liczebność", title = "Liczebność osób w każdej kategorii klinicznej z podziałem na płeć")
+```
+Na wykresie przedstawiono liczebność osób w poszczególnych kategoriach klinicznych z podziałem na płeć. Zdecydowaną większość próby stanowią dawcy krwi (526 osób, w tym 317 mężczyzn i 209 kobiet), co odpowiada ok. 89% wszystkich obserwacji. Grupy pacjentów chorych są znacznie mniej liczne: kategoria Cirrhosis obejmuje 24 osoby, Hepatitis 20 osób, Fibrosis 12 osób, a suspect Blood Donor jedynie 7 osób. We wszystkich kategoriach przeważają mężczyźni. Wśród dawców kobiety stanowią ok. 40% badanych, w grupach z marskością i włóknieniem ok. 33%, natomiast w grupie z zapaleniem wątroby 20%. Zaobserwowana dysproporcja liczebności wskazuje na silne niezrównoważenie próby. Ze względu na niewielką liczebność grup chorych wnioski dotyczące różnic między płciami w tych kategoriach należy formułować z ostrożnością.
+
+```{r fig.height = 4}
+ggplot(dane, aes(x = Category, y = Age, fill = Category)) +
+  geom_boxplot(show.legend = FALSE) +
+  labs(title = "Wiek w kategoriach klinicznych", x = NULL, y = "Wiek (lata)") +
+  theme_minimal()
+```
+Na wykresie przedstawiono rozkład wieku w poszczególnych kategoriach klinicznych. Najmłodszą grupę stanowią pacjenci z zapaleniem wątroby (mediana 39,5 roku), a dawcy krwi mają medianę wieku 47 lat. W grupie dawców wystąpiły trzy wartości odstające (76 i 77 lat). Mediana wieku rośnie wraz z zaawansowaniem choroby i wynosi 51 lat dla włóknienia oraz 56 lat dla marskości. Wysoką medianę (55 lat) odnotowano również u podejrzanych dawców, jednak ze względu na małą liczebność tej grupy (7 osób) wynik ten należy interpretować ostrożnie. Zaobserwowany wzrost mediany wieku wraz ze stadium choroby jest zgodny z przewlekłym, wieloletnim przebiegiem zakażenia HCV, w którym włóknienie i marskość rozwijają się stopniowo.
+
+### Statystyki opisowe parametrów laboratoryjnych
+
+```{r}
+skosnosc <- function(x) mean((x - mean(x))^3) / sd(x)^3
+
+statystyki <- dane %>%
+  summarise(across(all_of(c("Age", parametry)),
+                   list(Srednia   = mean,
+                        Mediana   = median,
+                        SD        = sd,
+                        Min       = min,
+                        Max       = max,
+                        CV        = ~ sd(.x) / mean(.x) * 100,
+                        Skosnosc  = skosnosc))) %>%
+  pivot_longer(everything(),
+               names_to = c("Zmienna", ".value"),
+               names_sep = "_") %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+knitr::kable(
+  statystyki,
+  caption = "Statystyki opisowe (CV – współczynnik zmienności w %)",
+  col.names = c("Zmienna", "Średnia", "Mediana", "Odch. std.",
+                "Min", "Max", "CV (%)", "Skośność")
+)
+```
+
+Najbardziej zmienne są parametry enzymatyczne i bilirubina: współczynnik zmienności
+wynosi ok. 158% dla BIL, 142% dla GGT i 97% dla AST. Dla porównania białko całkowite
+(PROT) i albumina (ALB) są bardzo stabilne (CV poniżej 15%). Większość parametrów ma
+silną skośność prawostronną (np. CREA ok. 14,9, BIL ok. 8,1), a średnia jest u nich
+wyraźnie wyższa od mediany. Wynika to z niewielkiej liczby bardzo wysokich wartości,
+głównie u pacjentów chorych. Z tego powodu w dalszej analizie do opisu grup
+lepiej używać **mediany i rozstępu międzykwartylowego** niż średniej.
+
+
+### Rozkłady zmiennych
+
+```{r fig.height = 6}
+dane %>%
+  pivot_longer(all_of(parametry), names_to = "Parametr", values_to = "Wartosc") %>%
+  ggplot(aes(x = Wartosc)) +
+  geom_histogram(bins = 30, fill = "steelblue", colour = "white") +
+  facet_wrap(~ Parametr, scales = "free", ncol = 5) +
+  labs(title = "Histogramy parametrów laboratoryjnych", x = NULL, y = "Liczba osób") +
+  theme_minimal()
+```
+
+```{r}
+normalnosc <- dane %>%
+  summarise(across(all_of(parametry), ~ shapiro.test(.x)$p.value)) %>%
+  pivot_longer(everything(), names_to = "Zmienna", values_to = "p") %>%
+  mutate(Wniosek = if_else(p < 0.05, "rozkład nienormalny", "brak podstaw do odrzucenia normalności"),
+         p = format.pval(p, digits = 3))
+
+knitr::kable(normalnosc, caption = "Test Shapiro-Wilka",
+             col.names = c("Zmienna", "p-value", "Wniosek"))
+```
+
+Test Shapiro-Wilka odrzuca normalność rozkładu dla wszystkich parametrów.
+Dlatego do porównań między grupami zastosowane zostaną **testy nieparametryczne**
+(Kruskala-Wallisa, Manna-Whitneya), a do zależności między zmiennymi
+**korelacja Spearmana**.
+
+### Parametry w kategoriach klinicznych
+
+```{r}
+mediany_grup <- dane %>%
+  group_by(Category) %>%
+  summarise(across(all_of(parametry),
+                   ~ paste0(round(median(.x), 1), " (",
+                            round(quantile(.x, 0.25), 1), "–",
+                            round(quantile(.x, 0.75), 1), ")")))
+
+knitr::kable(t(mediany_grup[, -1]) %>% `colnames<-`(mediany_grup$Category),
+             caption = "Mediana (Q1–Q3) parametrów w kategoriach klinicznych")
+```
+
+```{r fig.height = 7}
+dane %>%
+  pivot_longer(all_of(parametry), names_to = "Parametr", values_to = "Wartosc") %>%
+  ggplot(aes(x = Category, y = Wartosc, fill = Category)) +
+  geom_boxplot(outlier.size = 0.6, show.legend = FALSE) +
+  facet_wrap(~ Parametr, scales = "free_y", ncol = 5) +
+  scale_y_log10() +
+  labs(title = "Parametry laboratoryjne w kategoriach klinicznych (skala logarytmiczna)",
+       x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+U chorych mediany AST, GGT i bilirubiny są wyższe niż u dawców. Albumina i cholinesteraza są wyraźnie obniżone dopiero w marskości, a cholesterol jest nieco niższy już we włóknieniu. Są one wytwarzane w dużej mierze przez wątrobę, więc ich spadek odzwierciedla pogarszającą się funkcję tego narządu. To, które z tych różnic są istotne statystycznie, sprawdzono w dalszej części testami post hoc. ALT u chorych jest niższe niż u dawców, a w marskości jego mediana wynosi zaledwie ok. 5 U/L. Wynik ten jest w dużej mierze skutkiem usunięcia niekompletnych obserwacji (zob. „Braki danych”). ALP zmienia się niejednakowo: w zapaleniu i włóknieniu jest niższe niż u dawców, a w marskości wyższe.
+
+### Korelacje między parametrami
+
+```{r fig.width = 7, fig.height = 7}
+macierz_kor <- cor(dane[, parametry], method = "spearman")
+corrplot(macierz_kor, method = "color", type = "upper",
+         addCoef.col = "black", number.cex = 0.7, tl.col = "black",
+         title = "Korelacje Spearmana", mar = c(0, 0, 2, 0))
+```
+
+```{r}
+pary <- as.data.frame(as.table(macierz_kor)) %>%
+  filter(as.integer(Var1) < as.integer(Var2)) %>%
+  arrange(desc(abs(Freq))) %>%
+  head(5) %>%
+  mutate(Freq = round(Freq, 2))
+
+knitr::kable(pary, caption = "Pięć najsilniej skorelowanych par",
+             col.names = c("Zmienna 1", "Zmienna 2", "rho"))
+```
+
+Korelacje między parametrami są co najwyżej umiarkowane. Najsilniejsza zależność
+łączy albuminę z białkiem całkowitym (rho = 0,53), co jest zrozumiałe, bo albumina
+stanowi większą część białek osocza. Umiarkowanie skorelowane są też enzymy wątrobowe
+(AST–GGT, ALT–AST, rho ≈ 0,48). Brak bardzo silnych korelacji oznacza, że parametry
+niosą w dużej mierze różne informacje i warto analizować je łącznie.
+
+### Wartości odstające
+
+```{r}
+odstajace <- dane %>%
+  summarise(across(all_of(parametry), function(x) {
+    q <- quantile(x, c(0.25, 0.75))
+    iqr <- q[2] - q[1]
+    sum(x < q[1] - 1.5 * iqr | x > q[2] + 1.5 * iqr)
+  })) %>%
+  pivot_longer(everything(), names_to = "Zmienna", values_to = "Liczba") %>%
+  mutate(Procent = round(Liczba / nrow(dane) * 100, 1)) %>%
+  arrange(desc(Liczba))
+
+knitr::kable(odstajace, caption = "Obserwacje odstające (reguła 1,5·IQR)",
+             col.names = c("Zmienna", "Liczba odstających", "Procent"))
+```
+
+Obserwacji odstających **nie usuwamy**. W tym zbiorze to w dużej mierze prawdziwe,
+skrajne wyniki chorych pacjentów, czyli dokładnie te informacje, które pozwalają
+odróżnić grupy.
+
+# Testy nieparapetryczne
+
+Na wcześniejszych etapach analizy różnice między kategoriami klinicznymi oceniano na podstawie statystyk opisowych i wykresów, co pozwala jedynie na wstępne, wizualne porównanie grup. Ze względu na niewielką liczebność grup chorych zaobserwowane różnice mogą jednak wynikać z przypadkowego doboru próby. Aby to zweryfikować, przeprowadzono testy istotności statystycznej, które pozwalają ocenić, czy różnice w wynikach badań laboratoryjnych między grupami są na tyle duże, że nie można ich przypisać przypadkowi. Zastosowano testy nieparametryczne, ponieważ test Shapiro-Wilka wykazał brak normalności rozkładów wszystkich parametrów, a dane charakteryzują się silną skośnością i licznymi wartościami odstającymi. Testy te opierają się na rangach obserwacji, a nie na ich wartościach, dzięki czemu są odporne na skrajne wyniki. Test Kruskala-Wallisa pozwolił sprawdzić, czy dany parametr różni się w co najmniej jednej z kategorii klinicznych. Test Manna-Whitneya umożliwił porównanie osób zdrowych z chorymi, a jego zastosowanie w porównaniach parami wskazało, między którymi konkretnie stadiami choroby występują różnice. Dzięki temu możliwe było określenie, które parametry laboratoryjne rzeczywiście wiążą się z zakażeniem HCV oraz na jakim etapie choroby zachodzą ich zmiany.
+
+### Test Kruskala-Wallisa
+
+Test Kruskala-Wallisa jest nieparametrycznym odpowiednikiem jednoczynnikowej analizy wariancji. Służy do porównania rozkładu zmiennej ilościowej w więcej niż dwóch niezależnych grupach. Ze względu na znaczne różnice liczebności grup (od 7 do 526 osób) nie można było zakładać jednorodności wariancji, wymaganej w klasycznej analizie wariancji. Dla każdej zmiennej sformułowano następujące hipotezy:
+
+H0: rozkład parametru jest taki sam we wszystkich kategoriach klinicznych\
+H1: rozkład parametru w co najmniej jednej kategorii różni się od pozostałych
+
+Ponieważ przy dużej próbie nawet niewielkie różnice mogą okazać się istotne statystycznie, dodatkowo obliczono współczynnik ε², określający siłę efektu (0,01 – mały, 0,08 – średni, 0,26 – duży).
+
+```{r}
+zmienne <- c("Age", parametry)
+kw <- data.frame()
+
+for (v in zmienne) {
+  test <- kruskal.test(dane[[v]] ~ dane$Category)
+  kw <- rbind(kw, data.frame(Zmienna = v,
+                             H = round(test$statistic, 2),
+                             p = test$p.value,
+                             row.names = NULL))
+}
+
+kw$epsilon2 <- round(kw$H / (nrow(dane) - 1), 3)
+kw$Wniosek <- ifelse(kw$p < 0.05, "odrzucamy H0", "brak podstaw do odrzucenia H0")
+kw$p <- format.pval(kw$p, digits = 3, eps = 0.001)
+kw <- kw[order(kw$H, decreasing = TRUE), ]
+
+knitr::kable(kw, row.names = FALSE,
+             caption = "Wyniki testu Kruskala-Wallisa (5 kategorii, df = 4)",
+             col.names = c("Zmienna", "H", "p-value", "ε²", "Wniosek"))
+```
+
+Dla wszystkich badanych zmiennych odrzucono hipotezę zerową (p < 0,05), co oznacza, że każdy parametr różni się istotnie w co najmniej jednej kategorii klinicznej. Największą statystykę testową uzyskano dla AST (H = 121,54), GGT (H = 83,56) i bilirubiny (H = 78,38). Dla tych oraz pozostałych parametrów wątrobowych siła efektu jest średnia (ε² od 0,086 do 0,207). Najsłabiej kategorie różnicuje kreatynina (H = 17,10), białko całkowite oraz wiek, dla których efekt jest mały.
+
+### Test Manna-Whitneya: zdrowi vs chorzy
+
+Test Manna-Whitneya jest nieparametrycznym odpowiednikiem testu t-Studenta dla dwóch prób niezależnych. Służy do porównania rozkładu zmiennej ilościowej w dwóch niezależnych grupach. W analizie porównano dawców krwi (526 osób) z pacjentami chorymi, do których zaliczono łącznie osoby z zapaleniem wątroby, włóknieniem i marskością (56 osób). Grupę podejrzanych dawców pominięto, ponieważ jej przynależność do którejkolwiek z tych grup jest niepewna. Ze względu na dużą dysproporcję liczebności obu grup oraz brak normalności rozkładów nie można było zastosować klasycznego testu t-Studenta. Dla każdej zmiennej sformułowano następujące hipotezy:
+
+H0: rozkład parametru jest taki sam u osób zdrowych i chorych\
+H1: rozkład parametru u osób chorych różni się od rozkładu u osób zdrowych
+
+Oprócz wartości p porównano mediany parametrów w obu grupach, co pozwoliło określić kierunek różnic, czyli czy dany parametr jest u chorych wyższy, czy niższy niż u zdrowych.
+
+```{r}
+dane_2gr <- dane[dane$Category != "suspect Blood Donor", ]
+dane_2gr$Grupa <- ifelse(dane_2gr$Category == "Blood Donor", "Zdrowi", "Chorzy")
+
+zmienne <- c("Age", parametry)
+mw <- data.frame()
+
+for (v in zmienne) {
+  zdrowi <- dane_2gr[[v]][dane_2gr$Grupa == "Zdrowi"]
+  chorzy <- dane_2gr[[v]][dane_2gr$Grupa == "Chorzy"]
+  test <- wilcox.test(zdrowi, chorzy, exact = FALSE)
+  mw <- rbind(mw, data.frame(Zmienna = v,
+                             Mediana_zdrowi = median(zdrowi),
+                             Mediana_chorzy = median(chorzy),
+                             p = test$p.value))
+}
+
+mw$Wniosek <- ifelse(mw$p < 0.05, "istotna różnica", "brak istotnej różnicy")
+mw <- mw[order(mw$p), ]
+mw$p <- format.pval(mw$p, digits = 3, eps = 0.001)
+
+knitr::kable(mw, row.names = FALSE,
+             caption = "Wyniki testu Manna-Whitneya: zdrowi (n = 526) vs chorzy (n = 56)",
+             col.names = c("Zmienna", "Mediana – zdrowi", "Mediana – chorzy",
+                           "p-value", "Wniosek"))
+```
+
+Test Manna-Whitneya wykazał istotne różnice między zdrowymi a chorymi dla 9 z 11 zmiennych. U chorych istotnie wyższe są AST (mediana 71,8 vs 24,8 U/L), GGT (64,9 vs 21,3 U/L) i bilirubina (17,0 vs 6,9 µmol/L). Istotnie niższe są natomiast ALT, ALP, cholesterol, cholinesteraza, albumina i kreatynina. Nie stwierdzono istotnych różnic w wieku (p = 0,268) ani w stężeniu białka całkowitego (p = 0,712).
+
+### Porównania parami (post hoc)
+
+Test Kruskala-Wallisa wskazuje jedynie, że między kategoriami klinicznymi istnieją różnice, nie określa natomiast, które konkretnie grupy różnią się od siebie. W tym celu przeprowadzono porównania post hoc, polegające na wykonaniu testu Manna-Whitneya dla każdej pary kategorii. Porównano dawców krwi oraz pacjentów z zapaleniem wątroby, włóknieniem i marskością, co daje sześć par dla każdego parametru. Grupę podejrzanych dawców pominięto ze względu na jej małą liczebność (7 osób), która nie pozwala na wiarygodne porównania. Dla każdej pary kategorii sformułowano następujące hipotezy:
+
+
+H0: rozkład parametru jest taki sam w obu porównywanych kategoriach\
+H1: rozkład parametru różni się między porównywanymi kategoriami
+
+Wykonywanie wielu testów jednocześnie zwiększa ryzyko uzyskania wyniku istotnego wyłącznie przez przypadek. Z tego powodu zastosowano poprawkę Holma, która koryguje wartości p w zależności od liczby przeprowadzonych porównań i jest mniej restrykcyjna niż poprawka Bonferroniego. Wartość p równa 0 w tabeli oznacza p < 0,001.
+
+```{r}
+dane_ph <- dane[dane$Category != "suspect Blood Donor", ]
+dane_ph$Category <- droplevels(dane_ph$Category)
+
+post_hoc <- sapply(parametry, function(v) {
+  test <- pairwise.wilcox.test(dane_ph[[v]], dane_ph$Category,
+                               p.adjust.method = "holm", exact = FALSE)
+  test$p.value[lower.tri(test$p.value, diag = TRUE)]
+})
+
+post_hoc <- t(round(post_hoc, 3))
+colnames(post_hoc) <- c("Dawca–Zapal.", "Dawca–Włókn.", "Dawca–Marsk.",
+                        "Zapal.–Włókn.", "Zapal.–Marsk.", "Włókn.–Marsk.")
+
+knitr::kable(post_hoc,
+             caption = "Porównania parami – p-value testu Manna-Whitneya z poprawką Holma")
+```
+
+Porównania parami pokazują, że AST, GGT i bilirubina odróżniają dawców od każdej z grup chorych (p < 0,05). Natomiast albumina, cholinesteraza i cholesterol różnią się istotnie dopiero w marskości, zarówno względem dawców, jak i pozostałych grup chorych. Spadek tych parametrów jest więc charakterystyczny dla najbardziej zaawansowanego stadium choroby. Nie stwierdzono istotnych różnic między zapaleniem wątroby a włóknieniem dla żadnego parametru, co oznacza, że na podstawie pojedynczych wyników badań te dwa stadia trudno od siebie odróżnić. Kreatynina i białko całkowite nie różnicują istotnie żadnej pary kategorii po zastosowaniu poprawki Holma.
+
+# Wskaźnik de Ritisa (AST/ALT)
+
+Wskaźnik de Ritisa to stosunek aktywności aminotransferazy asparaginianowej (AST)
+do aktywności aminotransferazy alaninowej (ALT). Jest on stosowany w diagnostyce
+chorób wątroby jako prosty wskaźnik stopnia jej uszkodzenia. U osób zdrowych
+przyjmuje on zwykle wartości w okolicach 1. W przewlekłym WZW C bez marskości wskaźnik jest
+zwykle niższy od 1, a wartości równe lub wyższe od 1 wiąże się z marskością (Sheth i in., 1998).
+Wartości powyżej 2 są typowe przede wszystkim dla alkoholowej choroby wątroby.
+
+Do obliczenia wskaźnika potrzebne są tylko AST i ALT. W tym rozdziale uwzględniono więc wszystkie
+osoby z wynikami obu enzymów (614 z 615), także te, które wcześniej usunięto z powodu braków
+w innych parametrach. Pominięto jednego pacjenta bez wyniku ALT.
+
+```{r echo=TRUE}
+dane_r <- dane_pelne[!is.na(dane_pelne$AST) & !is.na(dane_pelne$ALT), ]
+dane_r$De_Ritis <- dane_r$AST / dane_r$ALT
+dane_r$Category <- factor(dane_r$Category, levels = levels(dane$Category))
+```
+
+```{r}
+de_ritis <- dane_r %>%
+  group_by(Category) %>%
+  summarise(
+    n            = n(),
+    Mediana      = round(median(De_Ritis), 2),
+    Q1           = round(quantile(De_Ritis, 0.25), 2),
+    Q3           = round(quantile(De_Ritis, 0.75), 2),
+    Powyzej_1    = round(mean(De_Ritis > 1) * 100, 1),
+    Powyzej_2    = round(mean(De_Ritis > 2) * 100, 1)
+  )
+
+knitr::kable(
+  de_ritis,
+  caption = "Wskaźnik de Ritisa w kategoriach klinicznych",
+  col.names = c("Kategoria", "n", "Mediana", "Q1", "Q3",
+                "Wskaźnik > 1 (%)", "Wskaźnik > 2 (%)")
+)
+```
+
+```{r fig.height = 4.5}
+ggplot(dane_r, aes(x = Category, y = De_Ritis, fill = Category)) +
+  geom_boxplot(outlier.size = 0.8, show.legend = FALSE) +
+  geom_hline(yintercept = c(1, 2), linetype = "dashed",
+             colour = c("grey40", "red")) +
+  scale_y_log10() +
+  labs(title = "Wskaźnik de Ritisa (AST/ALT) w kategoriach klinicznych",
+       subtitle = "Skala logarytmiczna; linie przerywane: wartości 1 (szara) i 2 (czerwona)",
+       x = "Kategoria kliniczna", y = "AST / ALT")
+```
+
+```{r}
+kw_dr <- kruskal.test(De_Ritis ~ Category, data = dane_r)
+
+dane_dr <- dane_r[dane_r$Category != "suspect Blood Donor", ]
+dane_dr$Category <- droplevels(dane_dr$Category)
+
+ph_dr <- pairwise.wilcox.test(dane_dr$De_Ritis, dane_dr$Category,
+                              p.adjust.method = "holm", exact = FALSE)
+
+ph_dr_tab <- data.frame(
+  Para = c("Dawca–Zapal.", "Dawca–Włókn.", "Dawca–Marsk.",
+           "Zapal.–Włókn.", "Zapal.–Marsk.", "Włókn.–Marsk."),
+  p = format_p(ph_dr$p.value[lower.tri(ph_dr$p.value, diag = TRUE)])
+)
+
+knitr::kable(ph_dr_tab,
+             caption = paste0("Wskaźnik de Ritisa – porównania parami (Mann-Whitney, poprawka Holma). ",
+                              "Test Kruskala-Wallisa: H(4) = ", round(kw_dr$statistic, 2),
+                              ", p ", ifelse(kw_dr$p.value < 0.001, "< 0,001",
+                                             paste("=", round(kw_dr$p.value, 3)))),
+             col.names = c("Porównywane kategorie", "p-value"))
+```
+
+Mediana wskaźnika de Ritisa u dawców krwi wynosi 1,08, co odpowiada wartościom typowym dla osób
+zdrowych, a wartość powyżej 2 występuje jedynie u 2,4% dawców. U chorych wskaźnik jest wyższy: jego
+mediana wynosi 3,64 w grupie z zapaleniem wątroby, 3,58 w grupie z włóknieniem i aż 14,93 w grupie
+z marskością. Wartość powyżej 2 odnotowano u 82,6% pacjentów z zapaleniem wątroby, 57,1% pacjentów
+z włóknieniem i 80% pacjentów z marskością. Wskaźnik nie rośnie więc równomiernie w kolejnych
+stadiach, lecz wyraźnie wzrasta dopiero w marskości. W grupie z włóknieniem wyniki są bardzo
+zróżnicowane (Q1–Q3: 0,81–5,41).
+
+Test Kruskala-Wallisa potwierdził istotność różnic między kategoriami (H = 87,46; p < 0,001;
+ε² = 0,143, efekt średni). Porównania parami wykazały istotne różnice między dawcami a każdą z grup
+chorych oraz między marskością a pozostałymi stadiami. Nie stwierdzono istotnej różnicy między
+zapaleniem wątroby a włóknieniem (p = 0,796), podobnie jak dla pojedynczych parametrów
+laboratoryjnych.
+
+Wskaźnik de Ritisa nie okazał się lepszym miernikiem niż samo AST. Dla tych samych osób statystyka H
+dla AST wynosi 160,54 (ε² = 0,262), a AUC dla rozróżnienia zdrowych i chorych 0,948, wobec 0,814 dla
+wskaźnika. Wskaźnik jest więc przydatny przede wszystkim do wyróżnienia marskości.
+
+
+# Wnioski
+
+- AST, GGT i bilirubina odróżniają dawców krwi od każdej z grup chorych. Spośród pojedynczych
+  parametrów najlepiej rozdziela zdrowych i chorych AST.
+- Albumina i cholinesteraza są istotnie obniżone dopiero w marskości, a cholesterol już we włóknieniu.
+- Żaden parametr, w tym wskaźnik de Ritisa, nie odróżnia istotnie zapalenia wątroby od włóknienia.
+- Wskaźnik de Ritisa jest wyraźnie najwyższy w marskości i odróżnia ją od wszystkich pozostałych grup,
+  ale słabiej niż samo AST rozdziela osoby zdrowe i chore.
